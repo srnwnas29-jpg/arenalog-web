@@ -24,6 +24,8 @@ import {
   ZoomOut,
   Check,
   RotateCcw,
+  Share2,
+  Copy,
 } from "lucide-react";
 import { supabase } from "./supabaseClient";
 
@@ -369,6 +371,9 @@ export default function Dashboard({ user, onSignOut }) {
   const [selectedTab, setSelectedTab] = useState("dashboard");
   const [searchQuery, setSearchQuery] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [profile, setProfile] = useState(null);
+  const [profileLoading, setProfileLoading] = useState(false);
   const [editingEntry, setEditingEntry] = useState(null);
   const [selectedVenue, setSelectedVenue] = useState(null);
   const [error, setError] = useState(null);
@@ -411,8 +416,38 @@ export default function Dashboard({ user, onSignOut }) {
     setLoading(false);
   };
 
+  const loadProfile = async () => {
+    const { data, error: err } = await supabase.from("profiles").select("*").eq("user_id", user.id).maybeSingle();
+    if (!err && data) {
+      setProfile(data);
+    } else if (!err && !data) {
+      // まだプロフィール行がない場合は作成しておく
+      const { data: created } = await supabase
+        .from("profiles")
+        .insert([{ user_id: user.id, share_enabled: false }])
+        .select()
+        .maybeSingle();
+      if (created) setProfile(created);
+    }
+  };
+
+  const toggleSharing = async () => {
+    if (!profile) return;
+    setProfileLoading(true);
+    const next = !profile.share_enabled;
+    const { data, error: err } = await supabase
+      .from("profiles")
+      .update({ share_enabled: next })
+      .eq("user_id", user.id)
+      .select()
+      .maybeSingle();
+    if (!err && data) setProfile(data);
+    setProfileLoading(false);
+  };
+
   useEffect(() => {
     loadEntries();
+    loadProfile();
     setFavVenues(loadFavorites("venues"));
     setFavTitles(loadFavorites("titles"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -638,6 +673,14 @@ export default function Dashboard({ user, onSignOut }) {
           >
             <Plus className="w-4 h-4 stroke-[3]" />
             <span>観戦を記録</span>
+          </button>
+          <button
+            onClick={() => setShowShareModal(true)}
+            className="text-gray-400 hover:text-white p-1.5"
+            style={{ background: "none", border: "none" }}
+            aria-label="共有"
+          >
+            <Share2 className="w-4 h-4" />
           </button>
           <button
             onClick={onSignOut}
@@ -1057,6 +1100,10 @@ export default function Dashboard({ user, onSignOut }) {
         </div>
       </nav>
 
+      {showShareModal && (
+        <ShareModal profile={profile} loading={profileLoading} onToggle={toggleSharing} onClose={() => setShowShareModal(false)} />
+      )}
+
       {/* Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -1228,6 +1275,82 @@ export default function Dashboard({ user, onSignOut }) {
 }
 
 // Subcomponent: Ticket Card
+function ShareModal({ profile, loading, onToggle, onClose }) {
+  const [copied, setCopied] = useState(false);
+  const shareUrl = profile ? `${window.location.origin}/share/${profile.share_token}` : "";
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (e) {
+      // クリップボードが使えない環境向けのフォールバック
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
+          <div className="flex items-center space-x-2">
+            <div className="w-7 h-7 rounded-lg bg-[#111827] flex items-center justify-center">
+              <Share2 className="w-4 h-4 text-[#F59E0B]" />
+            </div>
+            <h3 className="font-bold text-sm text-[#111827]">記録を共有</h3>
+          </div>
+          <button onClick={onClose} className="text-gray-400 p-1" style={{ background: "none", border: "none" }}>
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-sm font-bold text-[#111827]">共有リンクを有効にする</p>
+              <p className="text-xs text-gray-400 mt-0.5">オンにすると、リンクを知っている人は誰でもログインなしで観戦記録を閲覧できます(編集はできません)。</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggle}
+            disabled={loading || !profile}
+            className={`w-full py-2.5 rounded-xl text-xs font-bold ${profile?.share_enabled ? "bg-[#111827] text-white" : "bg-gray-100 text-gray-600"}`}
+            style={{ border: "none" }}
+          >
+            {loading ? "更新中..." : profile?.share_enabled ? "共有を停止する" : "共有を開始する"}
+          </button>
+
+          {profile?.share_enabled && (
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-gray-600">共有URL</label>
+              <div className="flex items-center gap-2">
+                <input
+                  readOnly
+                  value={shareUrl}
+                  className="flex-1 px-3 py-2 border border-gray-200 rounded-xl text-[11px] text-gray-600 bg-gray-50"
+                  onFocus={(e) => e.target.select()}
+                />
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="flex items-center gap-1 text-xs font-bold text-white bg-[#111827] px-3 py-2 rounded-xl flex-shrink-0"
+                  style={{ border: "none" }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  {copied ? "コピー済み" : "コピー"}
+                </button>
+              </div>
+              <p className="text-[10px] text-gray-400">このリンクを知っている人は誰でも見られます。共有を停止すると、リンクは無効になります。</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function TicketCard({ entry, onEdit, onDelete }) {
   const result = getResult(entry.scoreA, entry.scoreB);
 
