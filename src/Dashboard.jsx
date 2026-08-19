@@ -20,6 +20,10 @@ import {
   ExternalLink,
   Navigation,
   LogOut,
+  ZoomIn,
+  ZoomOut,
+  Check,
+  RotateCcw,
 } from "lucide-react";
 import { supabase } from "./supabaseClient";
 
@@ -112,6 +116,166 @@ function resizeImage(file, maxDim = 900, quality = 0.75) {
   });
 }
 
+const CROP_OUTPUT_W = 900;
+const CROP_OUTPUT_H = 506; // 16:9
+
+// 写真のドラッグ移動・ズームでトリミングするエディタ
+function CropEditor({ file, onCancel, onConfirm }) {
+  const containerRef = React.useRef(null);
+  const imgRef = React.useRef(null);
+  const [imgUrl, setImgUrl] = useState(null);
+  const [natural, setNatural] = useState({ w: 0, h: 0 });
+  const [containerSize, setContainerSize] = useState({ w: 0, h: 0 });
+  const [userScale, setUserScale] = useState(1);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const dragRef = React.useRef(null);
+
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setImgUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  useEffect(() => {
+    if (containerRef.current) {
+      const rect = containerRef.current.getBoundingClientRect();
+      setContainerSize({ w: rect.width, h: rect.height });
+    }
+  }, [imgUrl]);
+
+  const baseScale = useMemo(() => {
+    if (!natural.w || !containerSize.w) return 1;
+    return Math.max(containerSize.w / natural.w, containerSize.h / natural.h);
+  }, [natural, containerSize]);
+
+  const effectiveScale = baseScale * userScale;
+  const scaledW = natural.w * effectiveScale;
+  const scaledH = natural.h * effectiveScale;
+
+  const clampOffset = (x, y, scale = effectiveScale) => {
+    const sw = natural.w * scale;
+    const sh = natural.h * scale;
+    const maxX = Math.max(0, (sw - containerSize.w) / 2);
+    const maxY = Math.max(0, (sh - containerSize.h) / 2);
+    return { x: Math.min(maxX, Math.max(-maxX, x)), y: Math.min(maxY, Math.max(-maxY, y)) };
+  };
+
+  const handlePointerDown = (e) => {
+    dragRef.current = { startX: e.clientX, startY: e.clientY, offX: offset.x, offY: offset.y };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const handlePointerMove = (e) => {
+    if (!dragRef.current) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setOffset(clampOffset(dragRef.current.offX + dx, dragRef.current.offY + dy));
+  };
+  const handlePointerUp = () => {
+    dragRef.current = null;
+  };
+
+  const handleZoomChange = (val) => {
+    const next = Number(val);
+    setUserScale(next);
+    setOffset((prev) => clampOffset(prev.x, prev.y, baseScale * next));
+  };
+
+  const handleReset = () => {
+    setUserScale(1);
+    setOffset({ x: 0, y: 0 });
+  };
+
+  const handleConfirm = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = CROP_OUTPUT_W;
+    canvas.height = CROP_OUTPUT_H;
+    const ctx = canvas.getContext("2d");
+    const ratio = CROP_OUTPUT_W / containerSize.w;
+    const imgLeft = containerSize.w / 2 - scaledW / 2 + offset.x;
+    const imgTop = containerSize.h / 2 - scaledH / 2 + offset.y;
+    ctx.drawImage(imgRef.current, 0, 0, natural.w, natural.h, imgLeft * ratio, imgTop * ratio, scaledW * ratio, scaledH * ratio);
+    onConfirm(canvas.toDataURL("image/jpeg", 0.82));
+  };
+
+  return (
+    <div className="space-y-3">
+      <div
+        ref={containerRef}
+        className="relative w-full rounded-xl overflow-hidden bg-gray-900 touch-none select-none"
+        style={{ aspectRatio: "16/9", cursor: "grab" }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerLeave={handlePointerUp}
+      >
+        {imgUrl && (
+          <img
+            ref={imgRef}
+            src={imgUrl}
+            alt="トリミング対象"
+            draggable={false}
+            onLoad={(e) => setNatural({ w: e.target.naturalWidth, h: e.target.naturalHeight })}
+            style={{
+              position: "absolute",
+              left: "50%",
+              top: "50%",
+              width: natural.w,
+              height: natural.h,
+              transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px) scale(${effectiveScale})`,
+              transformOrigin: "center",
+              maxWidth: "none",
+            }}
+          />
+        )}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <ZoomOut className="w-4 h-4 text-gray-400 flex-shrink-0" />
+        <input
+          type="range"
+          min="1"
+          max="3"
+          step="0.01"
+          value={userScale}
+          onChange={(e) => handleZoomChange(e.target.value)}
+          className="w-full"
+        />
+        <ZoomIn className="w-4 h-4 text-gray-400 flex-shrink-0" />
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={handleReset}
+          className="flex items-center gap-1 text-xs text-gray-500 px-2 py-1.5"
+          style={{ background: "none", border: "none" }}
+        >
+          <RotateCcw className="w-3.5 h-3.5" /> リセット
+        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="text-xs font-bold text-gray-500 px-3 py-2 rounded-lg bg-gray-100"
+            style={{ border: "none" }}
+          >
+            キャンセル
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirm}
+            className="flex items-center gap-1 text-xs font-bold text-white px-3 py-2 rounded-lg bg-[#111827]"
+            style={{ border: "none" }}
+          >
+            <Check className="w-3.5 h-3.5" /> この位置で使用
+          </button>
+        </div>
+      </div>
+      <p className="text-[10px] text-gray-400 text-center">ドラッグで位置調整、スライダーで拡大・縮小できます</p>
+    </div>
+  );
+}
+
 const FAVORITES_KEY = "arenalog-favorites";
 
 function loadFavorites(kind) {
@@ -147,6 +311,7 @@ function fromDb(row) {
     venue: row.venue || "",
     seat: row.seat || "",
     ticketPrice: row.ticket_price || "",
+    tripCost: row.trip_cost || "",
     rating: row.rating || 0,
     notes: row.notes || "",
     tags: Array.isArray(row.tags) ? row.tags.join(", ") : row.tags || "",
@@ -166,6 +331,7 @@ function toDb(entry, userId) {
     venue: entry.venue || null,
     seat: entry.seat || null,
     ticket_price: entry.ticketPrice || null,
+    trip_cost: entry.tripCost || null,
     rating: entry.rating || 0,
     notes: entry.notes || null,
     tags: entry.tags
@@ -173,6 +339,18 @@ function toDb(entry, userId) {
       : [],
     photo: entry.photoUri || null,
   };
+}
+
+// "¥5,000" や "5000円" のような文字列から数値だけを取り出す
+function parseAmount(str) {
+  if (!str) return 0;
+  const digits = String(str).replace(/[^0-9]/g, "");
+  if (!digits) return 0;
+  return parseInt(digits, 10);
+}
+
+function formatYen(n) {
+  return `¥${n.toLocaleString("ja-JP")}`;
 }
 
 function getResult(scoreA, scoreB) {
@@ -205,6 +383,7 @@ export default function Dashboard({ user, onSignOut }) {
   const [formVenue, setFormVenue] = useState("");
   const [formSeat, setFormSeat] = useState("");
   const [formPrice, setFormPrice] = useState("");
+  const [formTripCost, setFormTripCost] = useState("");
   const [formRating, setFormRating] = useState(0);
   const [formNotes, setFormNotes] = useState("");
   const [formTags, setFormTags] = useState("");
@@ -255,6 +434,7 @@ export default function Dashboard({ user, onSignOut }) {
       venue: formVenue.trim(),
       seat: formSeat.trim(),
       ticketPrice: formPrice.trim(),
+      tripCost: formTripCost.trim(),
       rating: formRating,
       notes: formNotes.trim(),
       tags: formTags.trim(),
@@ -305,10 +485,12 @@ export default function Dashboard({ user, onSignOut }) {
     setFormVenue("");
     setFormSeat("");
     setFormPrice("");
+    setFormTripCost("");
     setFormRating(0);
     setFormNotes("");
     setFormTags("");
     setFormPhoto(undefined);
+    setCropFile(null);
     setFormError("");
     setIsModalOpen(true);
   };
@@ -322,10 +504,12 @@ export default function Dashboard({ user, onSignOut }) {
     setFormVenue(entry.venue);
     setFormSeat(entry.seat);
     setFormPrice(entry.ticketPrice);
+    setFormTripCost(entry.tripCost || "");
     setFormRating(entry.rating);
     setFormNotes(entry.notes);
     setFormTags(entry.tags);
     setFormPhoto(entry.photoUri);
+    setCropFile(null);
     setFormError("");
     setIsModalOpen(true);
   };
@@ -333,17 +517,16 @@ export default function Dashboard({ user, onSignOut }) {
   const closeModal = () => {
     setIsModalOpen(false);
     setEditingEntry(null);
+    setCropFile(null);
   };
 
-  const handlePhotoUpload = async (e) => {
+  const [cropFile, setCropFile] = useState(null);
+
+  const handlePhotoUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    try {
-      const dataUrl = await resizeImage(file);
-      setFormPhoto(dataUrl);
-    } catch (err) {
-      setFormError("写真の読み込みに失敗しました");
-    }
+    setCropFile(file);
+    e.target.value = "";
   };
 
   const toggleFavorite = (kind, val) => {
@@ -374,6 +557,8 @@ export default function Dashboard({ user, onSignOut }) {
     let wins = 0;
     let losses = 0;
     let draws = 0;
+    let totalTicketCost = 0;
+    let totalTripCost = 0;
 
     const venueMap = {};
     const monthMap = {};
@@ -383,6 +568,9 @@ export default function Dashboard({ user, onSignOut }) {
       if (res === "WIN") wins++;
       if (res === "LOSE") losses++;
       if (res === "DRAW") draws++;
+
+      totalTicketCost += parseAmount(entry.ticketPrice);
+      totalTripCost += parseAmount(entry.tripCost);
 
       if (entry.venue) {
         venueMap[entry.venue] = (venueMap[entry.venue] || 0) + 1;
@@ -398,6 +586,7 @@ export default function Dashboard({ user, onSignOut }) {
     const venuesCount = Object.keys(venueMap).length;
     const numMonths = Math.max(Object.keys(monthMap).length, 1);
     const avgAttendancePerMonth = Math.round((total / numMonths) * 10) / 10;
+    const totalSpend = totalTicketCost + totalTripCost;
 
     const venueRankings = Object.entries(venueMap)
       .map(([venue, count]) => ({ venue, count }))
@@ -407,7 +596,20 @@ export default function Dashboard({ user, onSignOut }) {
       .map(([month, count]) => ({ month, count }))
       .sort((a, b) => a.month.localeCompare(b.month));
 
-    return { total, winRate, wins, losses, draws, venuesCount, avgAttendancePerMonth, venueRankings, monthlyStats };
+    return {
+      total,
+      winRate,
+      wins,
+      losses,
+      draws,
+      venuesCount,
+      avgAttendancePerMonth,
+      venueRankings,
+      monthlyStats,
+      totalTicketCost,
+      totalTripCost,
+      totalSpend,
+    };
   }, [entries]);
 
   return (
@@ -762,6 +964,22 @@ export default function Dashboard({ user, onSignOut }) {
                   </div>
                 </div>
 
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-sm">
+                    <span className="text-xs font-bold text-gray-500">チケット代 合計</span>
+                    <p className="text-xl font-black text-[#111827] mt-1">{formatYen(stats.totalTicketCost)}</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-sm">
+                    <span className="text-xs font-bold text-gray-500">遠征費 合計</span>
+                    <p className="text-xl font-black text-[#111827] mt-1">{formatYen(stats.totalTripCost)}</p>
+                  </div>
+                </div>
+
+                <div className="bg-[#111827] text-white p-4 rounded-2xl shadow-sm flex items-center justify-between">
+                  <span className="text-xs font-bold text-gray-400">観戦にかかった総額</span>
+                  <span className="text-xl font-black text-[#F59E0B]">{formatYen(stats.totalSpend)}</span>
+                </div>
+
                 <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-sm space-y-3">
                   <h4 className="font-bold text-xs text-gray-900">戦績バランス</h4>
                   {stats.wins + stats.losses + stats.draws > 0 ? (
@@ -858,12 +1076,30 @@ export default function Dashboard({ user, onSignOut }) {
             <form onSubmit={handleSaveEntry} className="overflow-y-auto p-5 space-y-4 flex-1">
               {formError && <div className="p-3 rounded-xl bg-red-50 text-red-600 text-xs font-bold border border-red-100">{formError}</div>}
 
-              {formPhoto ? (
+              {cropFile ? (
+                <CropEditor
+                  file={cropFile}
+                  onCancel={() => setCropFile(null)}
+                  onConfirm={(dataUrl) => {
+                    setFormPhoto(dataUrl);
+                    setCropFile(null);
+                  }}
+                />
+              ) : formPhoto ? (
                 <div className="relative aspect-video rounded-xl overflow-hidden bg-gray-100 border border-gray-200">
                   <img src={formPhoto} alt="Preview" className="w-full h-full object-cover" />
-                  <button type="button" onClick={() => setFormPhoto(undefined)} className="absolute top-2 right-2 bg-black/70 text-white p-1.5 rounded-full" style={{ border: "none" }}>
-                    <X className="w-4 h-4" />
-                  </button>
+                  <div className="absolute top-2 right-2 flex gap-1.5">
+                    <label
+                      className="bg-black/70 text-white p-1.5 rounded-full cursor-pointer flex items-center justify-center"
+                      title="写真を選び直してトリミング"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
+                    </label>
+                    <button type="button" onClick={() => setFormPhoto(undefined)} className="bg-black/70 text-white p-1.5 rounded-full" style={{ border: "none" }}>
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <label className="border border-dashed border-gray-300 rounded-xl p-4 flex flex-col items-center justify-center cursor-pointer">
@@ -955,6 +1191,11 @@ export default function Dashboard({ user, onSignOut }) {
               </div>
 
               <div className="space-y-1">
+                <label className="text-xs font-bold text-gray-600">遠征費(交通費・宿泊費など、任意)</label>
+                <input type="text" placeholder="例: ¥15,000" value={formTripCost} onChange={(e) => setFormTripCost(e.target.value)} className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-[#111827]" />
+              </div>
+
+              <div className="space-y-1">
                 <label className="text-xs font-bold text-gray-600">満足度</label>
                 <div className="flex space-x-1.5">
                   {[1, 2, 3, 4, 5].map((star) => (
@@ -1023,10 +1264,11 @@ function TicketCard({ entry, onEdit, onDelete }) {
             )}
           </div>
 
-          {(entry.seat || entry.ticketPrice) && (
-            <div className="flex items-center space-x-3 text-[11px] text-gray-400">
+          {(entry.seat || entry.ticketPrice || entry.tripCost) && (
+            <div className="flex items-center flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-gray-400">
               {entry.seat && <span>座席: {entry.seat}</span>}
               {entry.ticketPrice && <span>{entry.ticketPrice}</span>}
+              {entry.tripCost && <span>遠征費: {entry.tripCost}</span>}
             </div>
           )}
 
